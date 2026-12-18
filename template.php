@@ -506,38 +506,6 @@ class KovSpace_Template
         return $this;
     }
 
-    public function showGad($hourStart = null, $hourStop = null): static
-    {
-        $hourNow = date('H');
-        if ($hourStart !== null && $hourStop !== null) {
-            // from Midnight
-            if ($hourStart === 0 && $hourNow >= $hourStop) {
-                return $this;
-            }
-            // to Midnight
-            if ($hourStop === 0 && $hourNow < $hourStart) {
-                return $this;
-            }
-            // Night mode
-            if ($hourStart > $hourStop && ($hourNow < $hourStart && $hourNow >= $hourStop)) {
-                return $this;
-            }
-            // Day mode
-            if ($hourStart < $hourStop && ($hourNow < $hourStart || $hourNow >= $hourStop)) {
-                return $this;
-            }
-        }
-        echo '
-    <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
-    <script>
-        (adsbygoogle = window.adsbygoogle || []).push({
-            google_ad_client: "ca-pub-9051464550208465",
-            enable_page_level_ads: true
-        });
-    </script>' . "\n";
-        return $this;
-    }
-
     public function emailFrom(): string
     {
         $config = Core::$config->get('core_mail');
