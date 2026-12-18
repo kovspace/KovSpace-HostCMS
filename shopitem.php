@@ -4,6 +4,15 @@ defined('HOSTCMS') || exit('HostCMS: access denied.');
 
 class KovSpace_ShopItem
 {
+    /** @var array<string, Property_Model[]> */
+    private static array $propertiesByTagCache = [];
+
+    /** @var array<string, mixed> itemId:tag => value */
+    private static array $propertyValueCache = [];
+
+    /** @var array<int, Shop_Group_Model|null> */
+    private static array $topGroupCache = [];
+
     /**
      * Получение полного имени товара с учетом модификации
      */
@@ -27,9 +36,14 @@ class KovSpace_ShopItem
             $oShop_Item = $oShop_Item->Modification;
         }
 
+        $groupId = (int)$oShop_Item->shop_group_id;
+        if (array_key_exists($groupId, self::$topGroupCache)) {
+            return self::$topGroupCache[$groupId];
+        }
+
         $oGroup = $oShop_Item->Shop_Group;
         if (is_null($oGroup->id)) {
-            return null;
+            return self::$topGroupCache[$groupId] = null;
         }
 
         $guard = 0;
@@ -41,7 +55,130 @@ class KovSpace_ShopItem
             $oGroup = $oParent;
         }
 
-        return $oGroup;
+        return self::$topGroupCache[$groupId] = $oGroup;
+    }
+
+    /**
+     * Остатки пачкой: shop_item_id => sum(count)
+     * @param Shop_Item_Model[] $aShop_Items
+     * @return array<int, float>
+     */
+    public static function getRestsMap(array $aShop_Items): array
+    {
+        $ids = [];
+        foreach ($aShop_Items as $oShop_Item) {
+            $ids[] = (int)($oShop_Item->shortcut_id ?: $oShop_Item->id);
+        }
+        $ids = array_values(array_unique(array_filter($ids)));
+        if (!$ids) {
+            return [];
+        }
+
+        $rows = Core_QueryBuilder::select(
+                'shop_warehouse_items.shop_item_id',
+                array('SUM(shop_warehouse_items.count)', 'count')
+            )
+            ->from('shop_warehouse_items')
+            ->join('shop_warehouses', 'shop_warehouses.id', '=', 'shop_warehouse_items.shop_warehouse_id')
+            ->where('shop_warehouse_items.shop_item_id', 'in', $ids)
+            ->where('shop_warehouses.active', '=', 1)
+            ->where('shop_warehouses.deleted', '=', 0)
+            ->groupBy('shop_warehouse_items.shop_item_id')
+            ->execute()
+            ->asAssoc()
+            ->result();
+
+        $map = array_fill_keys($ids, 0.0);
+        foreach ($rows as $row) {
+            $map[(int)$row['shop_item_id']] = (float)$row['count'];
+        }
+
+        return $map;
+    }
+
+    /**
+     * Прогреть кэш getRest() у товаров из карты остатков
+     * @param Shop_Item_Model[] $aShop_Items
+     * @param array<int, float> $restsMap
+     */
+    public static function applyRestsMap(array $aShop_Items, array $restsMap): void
+    {
+        foreach ($aShop_Items as $oShop_Item) {
+            $id = (int)($oShop_Item->shortcut_id ?: $oShop_Item->id);
+            $rest = $restsMap[$id] ?? 0.0;
+            $ref = new ReflectionProperty($oShop_Item, '_rest');
+            $ref->setAccessible(true);
+            $ref->setValue($oShop_Item, $rest);
+        }
+    }
+
+    /**
+     * Предзагрузка значений свойств по тегам для списка товаров (один запрос на тип)
+     * @param Shop_Item_Model[] $aShop_Items
+     * @param string[] $tags
+     */
+    public static function preloadPropertyTags(array $aShop_Items, array $tags): void
+    {
+        if (!$aShop_Items || !$tags) {
+            return;
+        }
+
+        $itemIds = [];
+        foreach ($aShop_Items as $oShop_Item) {
+            $itemIds[] = (int)$oShop_Item->id;
+        }
+        $itemIds = array_values(array_unique($itemIds));
+        $oSample = $aShop_Items[0];
+
+        $propIdToTag = [];
+        $byType = [];
+        foreach ($tags as $tag) {
+            $aProperties = self::getPropertiesByTag($oSample, $tag);
+            if (!$aProperties) {
+                foreach ($itemIds as $itemId) {
+                    self::$propertyValueCache[$itemId . ':' . $tag] = null;
+                }
+                continue;
+            }
+            $oProperty = $aProperties[0];
+            $propIdToTag[(int)$oProperty->id] = $tag;
+            $byType[(int)$oProperty->type][(int)$oProperty->id] = $tag;
+        }
+
+        foreach ($byType as $type => $idToTag) {
+            $Property_Controller_Value = Property_Controller_Value::factory($type);
+            $modelName = $Property_Controller_Value->getModelName();
+            $oValues = Core_Entity::factory($modelName);
+            $oValues->queryBuilder()
+                ->where('property_id', 'in', array_keys($idToTag))
+                ->where('entity_id', 'in', $itemIds);
+
+            foreach ($oValues->findAll(FALSE) as $oValue) {
+                $tag = $idToTag[(int)$oValue->property_id] ?? null;
+                if ($tag === null) {
+                    continue;
+                }
+                $key = (int)$oValue->entity_id . ':' . $tag;
+                if (array_key_exists($key, self::$propertyValueCache)) {
+                    continue;
+                }
+                if ($type === 2) {
+                    // Файлы в списках не предзагружаем в том же виде — оставляем сырое value
+                    self::$propertyValueCache[$key] = $oValue->value;
+                } else {
+                    self::$propertyValueCache[$key] = $oValue->value;
+                }
+            }
+
+            foreach ($itemIds as $itemId) {
+                foreach ($idToTag as $tag) {
+                    $key = $itemId . ':' . $tag;
+                    if (!array_key_exists($key, self::$propertyValueCache)) {
+                        self::$propertyValueCache[$key] = null;
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -95,9 +232,17 @@ class KovSpace_ShopItem
      */
     public static function filterRestModifications(array $aShop_Item_Modifications): array
     {
+        if (!$aShop_Item_Modifications) {
+            return [];
+        }
+
+        $restsMap = self::getRestsMap($aShop_Item_Modifications);
+        self::applyRestsMap($aShop_Item_Modifications, $restsMap);
+
         $aRestModifications = [];
         foreach ($aShop_Item_Modifications as $oShop_Item_Modification) {
-            if ($oShop_Item_Modification->getRest() > 0) {
+            $id = (int)($oShop_Item_Modification->shortcut_id ?: $oShop_Item_Modification->id);
+            if (($restsMap[$id] ?? 0) > 0) {
                 $aRestModifications[] = $oShop_Item_Modification;
             }
         }
@@ -205,11 +350,17 @@ class KovSpace_ShopItem
      */
     public static function getPropertiesByTag(Shop_Item_Model $oShop_Item, string $tagname): array
     {
+        $cacheKey = (int)$oShop_Item->shop_id . ':' . $tagname;
+        if (array_key_exists($cacheKey, self::$propertiesByTagCache)) {
+            return self::$propertiesByTagCache[$cacheKey];
+        }
+
         $linkedObject = Core_Entity::factory('Shop_Item_Property_List', $oShop_Item->Shop->id);
         $oProperties = $linkedObject->Properties;
         $oProperties->queryBuilder()
             ->where('tag_name', '=', $tagname);
-        return $oProperties->findAll();
+
+        return self::$propertiesByTagCache[$cacheKey] = $oProperties->findAll();
     }
 
     /**
@@ -250,7 +401,12 @@ class KovSpace_ShopItem
      */
     public static function propertyByTag(Shop_Item_Model $oShop_Item, string $tagname)
     {
-        return self::propertiesByTag($oShop_Item, $tagname)[0] ?? null;
+        $cacheKey = (int)$oShop_Item->id . ':' . $tagname;
+        if (array_key_exists($cacheKey, self::$propertyValueCache)) {
+            return self::$propertyValueCache[$cacheKey];
+        }
+
+        return self::$propertyValueCache[$cacheKey] = self::propertiesByTag($oShop_Item, $tagname)[0] ?? null;
     }
 
     /**
@@ -292,7 +448,6 @@ class KovSpace_ShopItem
     public static function setPropertyValueByTag(Shop_Item_Model $oShop_Item, string $tagname, mixed $value): void
     {
         if ($oProperty = self::getPropertyByTag($oShop_Item, $tagname)) {
-            self:
             self::setPropertyValue($oShop_Item, $oProperty, $value);
         }
     }
@@ -305,25 +460,41 @@ class KovSpace_ShopItem
      */
     public static function sortByRest(array $aShop_Items, bool $checkRedirect = false): array
     {
-        $aNoRest = [];
-        $aHasRest = [];
-        $aRedirects = [];
+        if (!$aShop_Items) {
+            return [];
+        }
 
-        // "Нет в наличии" убираем в конец списка
+        // Разворачиваем ярлыки до реальных товаров
+        $resolved = [];
         foreach ($aShop_Items as $oShop_Item) {
-
-            // Находим товар по ярлыку
             if ($oShop_Item->shortcut_id) {
                 $oShop_Item = $oShop_Item->Shop_Item;
                 if (!$oShop_Item->active) {
                     continue;
                 }
             }
+            $resolved[] = $oShop_Item;
+        }
 
-            if ($checkRedirect && KovSpace_ShopItem::propertyByTag($oShop_Item, 'redirect')) {
+        if ($checkRedirect) {
+            self::preloadPropertyTags($resolved, ['redirect']);
+        }
+
+        $restsMap = self::getRestsMap($resolved);
+        self::applyRestsMap($resolved, $restsMap);
+
+        $aNoRest = [];
+        $aHasRest = [];
+        $aRedirects = [];
+
+        foreach ($resolved as $oShop_Item) {
+            $id = (int)($oShop_Item->shortcut_id ?: $oShop_Item->id);
+            $rest = $restsMap[$id] ?? 0.0;
+
+            if ($checkRedirect && self::propertyByTag($oShop_Item, 'redirect')) {
                 $oShop_Item->dataHasRest = true;
                 $aRedirects[] = $oShop_Item;
-            } else if (($oShop_Item->price == 0 || $oShop_Item->getRest() == 0)) {
+            } elseif ($oShop_Item->price == 0 || $rest == 0) {
                 $oShop_Item->dataHasRest = false;
                 $aNoRest[] = $oShop_Item;
             } else {
@@ -331,6 +502,7 @@ class KovSpace_ShopItem
                 $aHasRest[] = $oShop_Item;
             }
         }
+
         return array_merge($aHasRest, $aNoRest, $aRedirects);
     }
 }

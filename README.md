@@ -4,6 +4,16 @@
 /modules/kovspace/
 ```
 
+Общая библиотека для сайтов HostCMS на хостинге kovspace. Локальный клон: `~/Sites/KovSpace-HostCMS`.
+
+Выкат на сервер (от root) заменяет `modules/kovspace` на **всех** сайтах:
+
+```
+/root/hostcms_update.sh
+```
+
+Правки только в этом репозитории, с обратной совместимостью API. Не править «только на одном сайте» в `/var/www/.../modules/kovspace` — следующий выкат затрёт.
+
 ## HostCMS Template Helper
 
 ```php

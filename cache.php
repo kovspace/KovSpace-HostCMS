@@ -25,7 +25,8 @@ class KovSpace_Cache
     /* Exclusion rules */
     public static function is_cache_deny(): ?bool
     {
-        return Core_Auth::logged();
+        return Core_Auth::logged()
+            || (defined('GIRVAS_AGENT_VIEW') && GIRVAS_AGENT_VIEW);
     }
 
     /* Check file exists and start buffering */
