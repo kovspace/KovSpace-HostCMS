@@ -6,7 +6,15 @@ function mailJobs(): void
 {
     $dir = CMS_FOLDER . 'cron/jobs/mail';
     $files = KovSpace_Function::getFilesInDir($dir);
+    $batch = 50;
+    $processed = 0;
     foreach ($files as $file) {
+        if (!is_file($file)) {
+            continue;
+        }
+        if ($processed >= $batch) {
+            break;
+        }
         $content = file_get_contents($file);
         $oCore_Mail = unserialize($content);
         if ($oCore_Mail instanceof Core_Mail_Smtp) {
@@ -39,6 +47,7 @@ function mailJobs(): void
             $oCore_Mail->send();
         }
         unlink($file);
+        $processed++;
     }
 }
 

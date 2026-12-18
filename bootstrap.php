@@ -45,9 +45,15 @@ class KovSpace_Bootstrap
     // Получение текущего сайта
     public static function getCurrentSiteId(): int
     {
-        $oSite_Alias = Core_Entity::factory('Site_Alias')->findAlias($_SERVER['SERVER_NAME']);
+        static $cache = [];
+        $serverName = $_SERVER['SERVER_NAME'] ?? '';
+        if (array_key_exists($serverName, $cache)) {
+            return $cache[$serverName];
+        }
+
+        $oSite_Alias = Core_Entity::factory('Site_Alias')->findAlias($serverName);
         $oSite = $oSite_Alias->Site;
-        return $oSite->id;
+        return $cache[$serverName] = (int)$oSite->id;
     }
 
     // Определение константы

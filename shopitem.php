@@ -7,11 +7,25 @@ class KovSpace_ShopItem
     /** @var array<string, Property_Model[]> */
     private static array $propertiesByTagCache = [];
 
+    /** @var array<int, Property_Model[]> shop_id => properties */
+    private static array $shopPropertiesCache = [];
+
     /** @var array<string, mixed> itemId:tag => value */
     private static array $propertyValueCache = [];
 
-    /** @var array<int, Shop_Group_Model|null> */
+    /** @var array<int, array> itemId => propertyCollection */
+    private static array $propertyCollectionCache = [];
+
+    /** @var array<int, Shop_Group_Model|null> by shop_group_id */
     private static array $topGroupCache = [];
+
+    /** @var array<int, Shop_Group_Model|null> by shop_item_id (after shortcut/mod resolve) */
+    private static array $topGroupByItemCache = [];
+
+    /** @var array<int, string|null> property_dir_id => name */
+    private static array $propertyDirNameCache = [];
+
+    private const RESTS_CHUNK = 800;
 
     /**
      * Получение полного имени товара с учетом модификации
@@ -29,6 +43,11 @@ class KovSpace_ShopItem
      */
     public static function topGroup(Shop_Item_Model $oShop_Item): ?Shop_Group_Model
     {
+        $sourceItemId = (int)$oShop_Item->id;
+        if (array_key_exists($sourceItemId, self::$topGroupByItemCache)) {
+            return self::$topGroupByItemCache[$sourceItemId];
+        }
+
         if ($oShop_Item->shortcut_id) {
             $oShop_Item = $oShop_Item->Shop_Item;
         }
@@ -38,14 +57,15 @@ class KovSpace_ShopItem
 
         $groupId = (int)$oShop_Item->shop_group_id;
         if (array_key_exists($groupId, self::$topGroupCache)) {
-            return self::$topGroupCache[$groupId];
+            return self::$topGroupByItemCache[$sourceItemId] = self::$topGroupCache[$groupId];
         }
 
         $oGroup = $oShop_Item->Shop_Group;
         if (is_null($oGroup->id)) {
-            return self::$topGroupCache[$groupId] = null;
+            return self::$topGroupByItemCache[$sourceItemId] = self::$topGroupCache[$groupId] = null;
         }
 
+        $visitedGroupIds = [(int)$oGroup->id];
         $guard = 0;
         while ($oGroup->parent_id && $guard++ < 20) {
             $oParent = $oGroup->getParent();
@@ -53,9 +73,15 @@ class KovSpace_ShopItem
                 break;
             }
             $oGroup = $oParent;
+            $visitedGroupIds[] = (int)$oGroup->id;
         }
 
-        return self::$topGroupCache[$groupId] = $oGroup;
+        foreach ($visitedGroupIds as $visitedId) {
+            self::$topGroupCache[$visitedId] = $oGroup;
+        }
+        self::$topGroupCache[$groupId] = $oGroup;
+
+        return self::$topGroupByItemCache[$sourceItemId] = $oGroup;
     }
 
     /**
@@ -74,23 +100,25 @@ class KovSpace_ShopItem
             return [];
         }
 
-        $rows = Core_QueryBuilder::select(
-                'shop_warehouse_items.shop_item_id',
-                array('SUM(shop_warehouse_items.count)', 'count')
-            )
-            ->from('shop_warehouse_items')
-            ->join('shop_warehouses', 'shop_warehouses.id', '=', 'shop_warehouse_items.shop_warehouse_id')
-            ->where('shop_warehouse_items.shop_item_id', 'in', $ids)
-            ->where('shop_warehouses.active', '=', 1)
-            ->where('shop_warehouses.deleted', '=', 0)
-            ->groupBy('shop_warehouse_items.shop_item_id')
-            ->execute()
-            ->asAssoc()
-            ->result();
-
         $map = array_fill_keys($ids, 0.0);
-        foreach ($rows as $row) {
-            $map[(int)$row['shop_item_id']] = (float)$row['count'];
+        foreach (array_chunk($ids, self::RESTS_CHUNK) as $chunk) {
+            $rows = Core_QueryBuilder::select(
+                    'shop_warehouse_items.shop_item_id',
+                    array('SUM(shop_warehouse_items.count)', 'count')
+                )
+                ->from('shop_warehouse_items')
+                ->join('shop_warehouses', 'shop_warehouses.id', '=', 'shop_warehouse_items.shop_warehouse_id')
+                ->where('shop_warehouse_items.shop_item_id', 'in', $chunk)
+                ->where('shop_warehouses.active', '=', 1)
+                ->where('shop_warehouses.deleted', '=', 0)
+                ->groupBy('shop_warehouse_items.shop_item_id')
+                ->execute()
+                ->asAssoc()
+                ->result();
+
+            foreach ($rows as $row) {
+                $map[(int)$row['shop_item_id']] = (float)$row['count'];
+            }
         }
 
         return $map;
@@ -147,24 +175,21 @@ class KovSpace_ShopItem
         foreach ($byType as $type => $idToTag) {
             $Property_Controller_Value = Property_Controller_Value::factory($type);
             $modelName = $Property_Controller_Value->getModelName();
-            $oValues = Core_Entity::factory($modelName);
-            $oValues->queryBuilder()
-                ->where('property_id', 'in', array_keys($idToTag))
-                ->where('entity_id', 'in', $itemIds);
+            foreach (array_chunk($itemIds, self::RESTS_CHUNK) as $chunk) {
+                $oValues = Core_Entity::factory($modelName);
+                $oValues->queryBuilder()
+                    ->where('property_id', 'in', array_keys($idToTag))
+                    ->where('entity_id', 'in', $chunk);
 
-            foreach ($oValues->findAll(FALSE) as $oValue) {
-                $tag = $idToTag[(int)$oValue->property_id] ?? null;
-                if ($tag === null) {
-                    continue;
-                }
-                $key = (int)$oValue->entity_id . ':' . $tag;
-                if (array_key_exists($key, self::$propertyValueCache)) {
-                    continue;
-                }
-                if ($type === 2) {
-                    // Файлы в списках не предзагружаем в том же виде — оставляем сырое value
-                    self::$propertyValueCache[$key] = $oValue->value;
-                } else {
+                foreach ($oValues->findAll(FALSE) as $oValue) {
+                    $tag = $idToTag[(int)$oValue->property_id] ?? null;
+                    if ($tag === null) {
+                        continue;
+                    }
+                    $key = (int)$oValue->entity_id . ':' . $tag;
+                    if (array_key_exists($key, self::$propertyValueCache)) {
+                        continue;
+                    }
                     self::$propertyValueCache[$key] = $oValue->value;
                 }
             }
@@ -178,6 +203,34 @@ class KovSpace_ShopItem
                 }
             }
         }
+    }
+
+    /**
+     * Список свойств магазина (кэш на запрос)
+     * @return Property_Model[]
+     */
+    private static function getShopProperties(int $shopId): array
+    {
+        if (array_key_exists($shopId, self::$shopPropertiesCache)) {
+            return self::$shopPropertiesCache[$shopId];
+        }
+
+        $linkedObject = Core_Entity::factory('Shop_Item_Property_List', $shopId);
+        return self::$shopPropertiesCache[$shopId] = $linkedObject->Properties->findAll();
+    }
+
+    private static function propertyDirName(int $dirId): string
+    {
+        if (array_key_exists($dirId, self::$propertyDirNameCache)) {
+            return self::$propertyDirNameCache[$dirId] ?? '';
+        }
+
+        if ($dirId <= 0) {
+            return self::$propertyDirNameCache[$dirId] = '';
+        }
+
+        $oDir = Core_Entity::factory('Property_Dir', $dirId);
+        return self::$propertyDirNameCache[$dirId] = $oDir->name ?? '';
     }
 
     /**
@@ -266,44 +319,77 @@ class KovSpace_ShopItem
      */
     public static function propertyCollection(Shop_Item_Model $oShop_Item): array
     {
-        $linkedObject = Core_Entity::factory('Shop_Item_Property_List', $oShop_Item->Shop->id);
-        $aProperties = $linkedObject->Properties->findAll();
+        $itemId = (int)$oShop_Item->id;
+        if (array_key_exists($itemId, self::$propertyCollectionCache)) {
+            return self::$propertyCollectionCache[$itemId];
+        }
 
-        if ($aProperties) {
-            foreach ($aProperties as $oProperty) {
-                foreach ($oProperty->getValues($oShop_Item->id) as $oValue) {
-                    if ($oProperty->type == 2) {
-                        $file = $oValue->file ? $oShop_Item->getItemHref() . $oValue->file : null;
-                        $file_small = $oValue->file_small ? $oShop_Item->getItemHref() . $oValue->file_small : null;
-                        if (!$file && !$file_small) {
-                            continue;
-                        }
-                        $aValue = [
-                            'file' => $file,
-                            'file_small' => $file_small,
-                        ];
-                    } else {
-                        if (!$value = $oValue->value) {
-                            continue;
-                        }
-                        $aValue = [
-                            'value' => $value,
-                        ];
-                    }
-                    $aValues[] = [
-                            'tag_name' => $oProperty->tag_name,
-                            'name' => $oProperty->name,
-                            'dir_id' => $oProperty->property_dir_id,
-                            'dir_name' => $oProperty->Property_Dir->name,
-                            'type' => $oProperty->type,
-                            'sorting' => $oProperty->sorting,
-                            'valueSorting' => $oValue->sorting,
-                        ] + $aValue;
-                }
+        $aProperties = self::getShopProperties((int)$oShop_Item->shop_id);
+        if (!$aProperties) {
+            return self::$propertyCollectionCache[$itemId] = [];
+        }
+
+        $byId = [];
+        $byType = [];
+        foreach ($aProperties as $oProperty) {
+            $byId[(int)$oProperty->id] = $oProperty;
+            $byType[(int)$oProperty->type][] = (int)$oProperty->id;
+        }
+
+        $valuesByProperty = [];
+        foreach ($byType as $type => $propertyIds) {
+            $Property_Controller_Value = Property_Controller_Value::factory($type);
+            $oValues = Core_Entity::factory($Property_Controller_Value->getModelName());
+            $oValues->queryBuilder()
+                ->where('property_id', 'in', $propertyIds)
+                ->where('entity_id', '=', $itemId);
+            foreach ($oValues->findAll(FALSE) as $oValue) {
+                $valuesByProperty[(int)$oValue->property_id][] = $oValue;
             }
         }
 
-        return $aValues ?? [];
+        $itemHref = null;
+        $aValues = [];
+        foreach ($aProperties as $oProperty) {
+            $propertyId = (int)$oProperty->id;
+            if (empty($valuesByProperty[$propertyId])) {
+                continue;
+            }
+            foreach ($valuesByProperty[$propertyId] as $oValue) {
+                if ((int)$oProperty->type === 2) {
+                    if ($itemHref === null) {
+                        $itemHref = $oShop_Item->getItemHref();
+                    }
+                    $file = $oValue->file ? $itemHref . $oValue->file : null;
+                    $file_small = $oValue->file_small ? $itemHref . $oValue->file_small : null;
+                    if (!$file && !$file_small) {
+                        continue;
+                    }
+                    $aValue = [
+                        'file' => $file,
+                        'file_small' => $file_small,
+                    ];
+                } else {
+                    if (!$value = $oValue->value) {
+                        continue;
+                    }
+                    $aValue = [
+                        'value' => $value,
+                    ];
+                }
+                $aValues[] = [
+                        'tag_name' => $oProperty->tag_name,
+                        'name' => $oProperty->name,
+                        'dir_id' => $oProperty->property_dir_id,
+                        'dir_name' => self::propertyDirName((int)$oProperty->property_dir_id),
+                        'type' => $oProperty->type,
+                        'sorting' => $oProperty->sorting,
+                        'valueSorting' => $oValue->sorting,
+                    ] + $aValue;
+            }
+        }
+
+        return self::$propertyCollectionCache[$itemId] = $aValues;
     }
 
     /**
@@ -427,6 +513,7 @@ class KovSpace_ShopItem
 
         if ($oProperty_Value && !$value) {
             $oProperty_Value->delete();
+            self::invalidateItemPropertyCache((int)$oShop_Item->id, (string)$oProperty->tag_name);
             return;
         }
 
@@ -438,6 +525,15 @@ class KovSpace_ShopItem
 
         $oProperty_Value->value = $value;
         $oProperty_Value->save();
+        self::invalidateItemPropertyCache((int)$oShop_Item->id, (string)$oProperty->tag_name);
+    }
+
+    private static function invalidateItemPropertyCache(int $itemId, string $tagname = ''): void
+    {
+        unset(self::$propertyCollectionCache[$itemId]);
+        if ($tagname !== '') {
+            unset(self::$propertyValueCache[$itemId . ':' . $tagname]);
+        }
     }
 
     /**
@@ -463,12 +559,28 @@ class KovSpace_ShopItem
             return [];
         }
 
-        // Разворачиваем ярлыки до реальных товаров
+        // Разворачиваем ярлыки до реальных товаров (одним IN)
+        $shortcutIds = [];
+        foreach ($aShop_Items as $oShop_Item) {
+            if ($oShop_Item->shortcut_id) {
+                $shortcutIds[] = (int)$oShop_Item->shortcut_id;
+            }
+        }
+        $shortcutsById = [];
+        if ($shortcutIds) {
+            $shortcutIds = array_values(array_unique($shortcutIds));
+            $oShortcuts = Core_Entity::factory('Shop_Item');
+            $oShortcuts->queryBuilder()->where('id', 'in', $shortcutIds);
+            foreach ($oShortcuts->findAll(FALSE) as $oShortcut) {
+                $shortcutsById[(int)$oShortcut->id] = $oShortcut;
+            }
+        }
+
         $resolved = [];
         foreach ($aShop_Items as $oShop_Item) {
             if ($oShop_Item->shortcut_id) {
-                $oShop_Item = $oShop_Item->Shop_Item;
-                if (!$oShop_Item->active) {
+                $oShop_Item = $shortcutsById[(int)$oShop_Item->shortcut_id] ?? null;
+                if (!$oShop_Item || !$oShop_Item->active) {
                     continue;
                 }
             }

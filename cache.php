@@ -40,13 +40,17 @@ class KovSpace_Cache
             return true;
         }
 
-        // Clear old files (once a day = 86400 sec)
-        if (!is_file(self::$clear) || (time() - @filemtime(self::$clear)) > 86400) {
+        // Раз в сутки инвалидируем поколение кэша (без массового unlink в веб-запросе)
+        $clearTime = is_file(self::$clear) ? (int)@filemtime(self::$clear) : 0;
+        if (!$clearTime || (time() - $clearTime) > 86400) {
             self::clear();
+            $clearTime = is_file(self::$clear) ? (int)@filemtime(self::$clear) : time();
         }
 
         $filepath = self::$dir . $filename;
-        if (is_file($filepath) && (time() - @filemtime($filepath)) < $lifetime) {
+        $fileTime = is_file($filepath) ? (int)@filemtime($filepath) : 0;
+        // Файл валиден, если создан после последней инвалидации и моложе lifetime
+        if ($fileTime && $fileTime >= $clearTime && (time() - $fileTime) < $lifetime) {
             $content = file_get_contents($filepath);
             echo $content;
             return false;
@@ -74,25 +78,23 @@ class KovSpace_Cache
         echo $content;
     }
 
-    /* Remove all cache files */
+    /**
+     * Инвалидация поколения кэша (без unlink всех файлов в HTTP-запросе).
+     * Старые файлы перестают отдаваться; с диска их можно убрать отдельно из CLI.
+     */
     public static function clear(): void
     {
         $lock = self::$lock;
         if (is_file($lock) && (time() - @filemtime(self::$clear)) > 10000) {
-            unlink($lock);
+            @unlink($lock);
         }
         if (!is_file($lock)) {
-            fopen($lock, 'w');
-            $dir = self::$dir;
-            $files = glob($dir . '*');
-            foreach ($files as $file) {
-                if (is_file($file)) {
-                    unlink($file);
-                }
+            touch($lock);
+            if (!is_dir(self::$dir)) {
+                @mkdir(self::$dir, 0755, true);
             }
-            $content = date('Y-m-d H:i:s');
-            file_put_contents(self::$clear, $content);
-            unlink($lock);
+            file_put_contents(self::$clear, date('Y-m-d H:i:s'));
+            @unlink($lock);
         }
     }
 }

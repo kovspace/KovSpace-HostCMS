@@ -18,9 +18,9 @@ class KovSpace_Pagination
     {
         $page = 1;
         $offset = 0;
-        $limit = Core_Array::getGet('limit') ?? $limit;
+        $limit = max(1, (int)(Core_Array::getGet('limit') ?? $limit));
         if (Core_Array::getGet('page')) {
-            $page = Core_Array::getGet('page');
+            $page = max(1, (int)Core_Array::getGet('page'));
             if ($page > 1) {
                 $offset = ($page - 1) * $limit;
             } else {

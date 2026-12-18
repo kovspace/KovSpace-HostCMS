@@ -344,15 +344,18 @@ class KovSpace_Template
 
     protected function _CSS($file): string
     {
+        static $minifyCache = [];
+
         $css = '';
-        if (is_file($this->root . $file)) {
+        $fullPath = $this->root . $file;
+        if (is_file($fullPath)) {
             if (Core::moduleIsActive('compression')) {
                 $oCompression_Controller = Compression_Controller::instance('css');
                 $oCompression_Controller->clear();
                 $oCompression_Controller->addCss($file);
                 $sPath = $oCompression_Controller->getPath();
 
-                $css_source_time = filemtime($this->root . $file);
+                $css_source_time = filemtime($fullPath);
                 $css_compress_time = filemtime($this->root . $sPath);
 
                 if ($css_compress_time < $css_source_time) {
@@ -364,7 +367,12 @@ class KovSpace_Template
 
                 $css = trim(Core_File::read($this->root . $sPath));
             } else {
-                $css = Core_File::read($this->root . $file);
+                $mtime = filemtime($fullPath);
+                $cacheKey = $fullPath . ':' . $mtime;
+                if (isset($minifyCache[$cacheKey])) {
+                    return $minifyCache[$cacheKey];
+                }
+                $css = Core_File::read($fullPath);
                 $css = trim($css);
                 $css = preg_replace('#/\*[^*]*\*+([^/][^*]*\*+)*/#', '', $css);
                 $css = str_replace([': '], ':', $css);
@@ -372,6 +380,7 @@ class KovSpace_Template
                 $css = str_replace(["\r\n", "\r", "\n", "\t"], '', $css);
                 $css = str_replace([';}'], '}', $css);
                 $css = str_replace([' {'], '{', $css);
+                $minifyCache[$cacheKey] = $css;
             }
         }
         return $css;

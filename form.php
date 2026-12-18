@@ -47,20 +47,23 @@ class KovSpace_Form
                 $error = 'Обнаружен спам';
             }
 
-            $oLastItems = Core_Entity::factory('Informationsystem_Item');
-            $oLastItems->queryBuilder()
-                ->where('informationsystem_id', '=', $informationsystem_id)
-                ->where('ip', '=', $ip)
-                ->limit(1)
-                ->clearOrderBy()
-                ->orderBy('id', 'DESC');
-            $aLastItems = $oLastItems->findAll();
+            // Частоту проверяем только если остальные поля уже ок
+            if (!$error) {
+                $oLastItems = Core_Entity::factory('Informationsystem_Item');
+                $oLastItems->queryBuilder()
+                    ->where('informationsystem_id', '=', $informationsystem_id)
+                    ->where('ip', '=', $ip)
+                    ->limit(1)
+                    ->clearOrderBy()
+                    ->orderBy('id', 'DESC');
+                $aLastItems = $oLastItems->findAll();
 
-            if ($aLastItems) {
-                $oLastItem = $aLastItems[0];
-                if (time() < Core_Date::sql2timestamp($oLastItem->datetime) + ADD_COMMENT_DELAY) {
-                    $timeDiff = Core_Date::sql2timestamp($oLastItem->datetime) + ADD_COMMENT_DELAY - time();
-                    $error = 'Слишком частая отправка сообщений. Попробуйте через ' . $timeDiff . ' секунд';
+                if ($aLastItems) {
+                    $oLastItem = $aLastItems[0];
+                    if (time() < Core_Date::sql2timestamp($oLastItem->datetime) + ADD_COMMENT_DELAY) {
+                        $timeDiff = Core_Date::sql2timestamp($oLastItem->datetime) + ADD_COMMENT_DELAY - time();
+                        $error = 'Слишком частая отправка сообщений. Попробуйте через ' . $timeDiff . ' секунд';
+                    }
                 }
             }
 

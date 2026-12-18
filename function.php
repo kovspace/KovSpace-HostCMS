@@ -77,19 +77,30 @@ class KovSpace_Function
         self::redirect($url);
     }
 
-    // Удаление устаревших сессий из базы
+    // Удаление устаревших сессий из базы (пачками, без длинной блокировки)
     public static function removeOldSessions(): void
     {
+        $batch = 1000;
+        $now = time();
+
         // Empty sessions
-        Core_QueryBuilder::delete('sessions')
-            ->where('time + maxlifetime', '<', time())
-            ->where('value', '=', '')
-            ->execute();
+        do {
+            $db = Core_QueryBuilder::delete('sessions')
+                ->where('time + maxlifetime', '<', $now)
+                ->where('value', '=', '')
+                ->limit($batch)
+                ->execute();
+            $affected = $db->getAffectedRows();
+        } while ($affected >= $batch);
 
         // Older than 3 months
-        Core_QueryBuilder::delete('sessions')
-            ->where('time', '<', time() - 7884000)
-            ->execute();
+        do {
+            $db = Core_QueryBuilder::delete('sessions')
+                ->where('time', '<', $now - 7884000)
+                ->limit($batch)
+                ->execute();
+            $affected = $db->getAffectedRows();
+        } while ($affected >= $batch);
     }
 
     // Получить отсортированные элементы
