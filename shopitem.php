@@ -106,9 +106,8 @@ class KovSpace_ShopItem
         foreach ($aShop_Items as $oShop_Item) {
             $id = (int)($oShop_Item->shortcut_id ?: $oShop_Item->id);
             $rest = $restsMap[$id] ?? 0.0;
-            $ref = new ReflectionProperty($oShop_Item, '_rest');
-            $ref->setAccessible(true);
-            $ref->setValue($oShop_Item, $rest);
+            // PHP 8.1+: Reflection видит protected без setAccessible(); в 8.5 setAccessible() deprecated
+            (new ReflectionProperty($oShop_Item, '_rest'))->setValue($oShop_Item, $rest);
         }
     }
 
